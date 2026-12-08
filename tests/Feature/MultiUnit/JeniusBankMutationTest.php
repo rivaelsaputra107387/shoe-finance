@@ -1,0 +1,170 @@
+<?php
+
+namespace Tests\Feature\MultiUnit;
+
+use App\Models\Account;
+use App\Models\BankMutation;
+use App\Models\Central\CoaMaster;
+use App\Services\BankMutationParserService;
+use App\Services\BankMutationService;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Tests\MultiUnitTestCase;
+
+class JeniusBankMutationTest extends MultiUnitTestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->context()->activate($this->unitA);
+    }
+
+    // Format hasil copy-paste mutasi Jenius ke Excel lalu disimpan sebagai CSV (angka contoh).
+    private const JENIUS_CSV = <<<'CSV'
+"Tanggal","Deskripsi","Debit","Kredit","Saldo"
+"2 OKT 2026","PEMASUKAN CONTOH","","1,250,000",""
+"2 OKT 2026","PEMASUKAN CONTOH","","500,000","3,400,000"
+"2 OKT 2026","LANGGANAN CONTOH","1,250,000","",""
+"------------","","","",""
+"3 OKT 2026","IKLAN CONTOH","43,845","","2,106,155"
+"","","","",""
+CSV;
+
+    private function csv(string $content): string
+    {
+        $path = tempnam(sys_get_temp_dir(), 'mut').'.csv';
+        file_put_contents($path, $content);
+
+        return $path;
+    }
+
+    public function test_jenius_file_is_read_as_whole_rupiah(): void
+    {
+        $parser = new BankMutationParserService;
+        $records = $parser->parse($this->csv(self::JENIUS_CSV), 'JENIUS');
+
+        $this->assertSame([], $parser->errors());
+        $this->assertSame(
+            [
+                ['2026-10-02', 1250000.0, 'IN'],
+                ['2026-10-02', 500000.0, 'IN'],
+                ['2026-10-02', 1250000.0, 'OUT'],
+                ['2026-10-03', 43845.0, 'OUT'],
+            ],
+            array_map(fn ($r) => [$r['date'], $r['amount'], $r['mutation_type']], $records),
+        );
+        $this->assertSame(['JENIUS'], array_values(array_unique(array_column($records, 'bank_source'))));
+    }
+
+    public function test_jenius_amount_with_lost_zero_is_rejected(): void
+    {
+        $parser = new BankMutationParserService;
+        $parser->parse($this->csv(str_replace('"43,845"', '"43.845"', self::JENIUS_CSV)), 'JENIUS');
+
+        $this->assertCount(1, $parser->errors());
+        $this->assertStringContainsString('Baris 6', $parser->errors()[0]);
+        $this->assertStringContainsString('"43.845"', $parser->errors()[0]);
+    }
+
+    public function test_jenius_style_file_is_rejected_unless_jenius_is_chosen(): void
+    {
+        foreach (['AUTO', 'MANDIRI'] as $source) {
+            $parser = new BankMutationParserService;
+            $parser->parse($this->csv(self::JENIUS_CSV), $source);
+
+            $this->assertNotEmpty($parser->errors(), $source);
+            $this->assertStringContainsString('Jenius', $parser->errors()[0]);
+        }
+    }
+
+    public function test_mandiri_and_bca_files_are_read_as_before(): void
+    {
+        $mandiri = "Tanggal,Deskripsi,Debit,Kredit,Saldo\n"
+            ."8/1/26 9:13,TRANSFER CONTOH,\"350,109.00\",0.00,\"7,804,522.49\"\n"
+            ."8/1/26 9:15,BIFAST CONTOH,0,\"240,406.00\",\"8,044,928.49\"\n";
+        $parser = new BankMutationParserService;
+        $records = $parser->parse($this->csv($mandiri), 'AUTO');
+
+        $this->assertSame([], $parser->errors());
+        $this->assertSame(
+            [[350109.0, 'OUT', 'MANDIRI'], [240406.0, 'IN', 'MANDIRI']],
+            array_map(fn ($r) => [$r['amount'], $r['mutation_type'], $r['bank_source']], $records),
+        );
+
+        $bca = "Tanggal,Keterangan,Cabang,Jumlah,Saldo\n"
+            ."01/10/2026,TRSF E-BANKING CONTOH,0000,\"1,500,000.00 CR\",\"2,000,000.00\"\n";
+        $parser = new BankMutationParserService;
+        $records = $parser->parse($this->csv($bca), 'AUTO');
+
+        $this->assertSame([], $parser->errors());
+        $this->assertSame([[1500000.0, 'IN', 'BCA']], array_map(fn ($r) => [$r['amount'], $r['mutation_type'], $r['bank_source']], $records));
+    }
+
+    public function test_import_saves_jenius_mutations_and_maps_them_to_account_1122(): void
+    {
+        $finance = $this->userWithRole('finance', [$this->unitA]);
+
+        $this->actingInUnit($finance, $this->unitA)
+            ->post(route('bank-mutations.import'), [
+                'bank_source' => 'JENIUS',
+                'file' => UploadedFile::fake()->createWithContent('jenius.csv', self::JENIUS_CSV),
+            ])
+            ->assertSessionHas('success');
+
+        $this->assertSame(4, BankMutation::where('bank_source', 'JENIUS')->count());
+        $this->assertEqualsWithDelta(3043845, (float) BankMutation::sum('amount'), 0.001);
+
+        $method = new \ReflectionMethod(BankMutationService::class, 'getBankAccountId');
+        $this->assertSame(
+            Account::where('code', '1122')->value('id'),
+            $method->invoke(app(BankMutationService::class), 'JENIUS'),
+        );
+    }
+
+    public function test_import_saves_nothing_when_a_row_is_broken(): void
+    {
+        $finance = $this->userWithRole('finance', [$this->unitA]);
+
+        $this->actingInUnit($finance, $this->unitA)
+            ->post(route('bank-mutations.import'), [
+                'bank_source' => 'JENIUS',
+                'file' => UploadedFile::fake()->createWithContent('jenius.csv', str_replace('"43,845"', '"43.845"', self::JENIUS_CSV)),
+            ])
+            ->assertSessionHas('error', fn ($message) => str_contains($message, 'Import dibatalkan'));
+
+        $this->assertSame(0, BankMutation::count());
+    }
+
+    public function test_migration_adds_bank_jenius_to_an_existing_chart_of_accounts(): void
+    {
+        Account::where('code', '1122')->forceDelete();
+        $migration = require database_path('migrations/unit/2026_12_08_000001_add_bank_jenius_account.php');
+
+        $migration->up();
+        $migration->up();
+
+        $account = Account::where('code', '1122')->firstOrFail();
+        $this->assertSame('Bank Jenius', $account->name);
+        $this->assertSame(Account::where('code', '1100')->value('id'), $account->parent_id);
+        $this->assertSame(1, DB::table('accounts')->where('code', '1122')->count());
+    }
+
+    public function test_migration_refuses_when_1122_belongs_to_another_account(): void
+    {
+        Account::where('code', '1122')->update(['name' => 'Bank Lain']);
+        $migration = require database_path('migrations/unit/2026_12_08_000001_add_bank_jenius_account.php');
+
+        $this->expectException(\RuntimeException::class);
+        $migration->up();
+    }
+
+    public function test_new_units_get_bank_jenius_from_the_coa_template(): void
+    {
+        $template = CoaMaster::where('code', '1122')->firstOrFail();
+
+        $this->assertSame('Bank Jenius', $template->name);
+        $this->assertTrue($template->is_template);
+        $this->assertFalse($template->is_locked);
+    }
+}

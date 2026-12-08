@@ -447,7 +447,7 @@ export default function BankMutations({ mutations, filters }) {
                             className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] sm:text-sm font-semibold rounded-xl shadow-md shadow-emerald-600/20 transition-all"
                         >
                             <Upload className="w-4 h-4" />
-                            <span>Import CSV (BCA/Mandiri)</span>
+                            <span>Import CSV (BCA/Mandiri/Jenius)</span>
                         </button>
                     </div>
                 </div>
@@ -525,6 +525,7 @@ export default function BankMutations({ mutations, filters }) {
                                 <option value="">Semua Bank</option>
                                 <option value="BCA">BCA</option>
                                 <option value="MANDIRI">Mandiri</option>
+                                <option value="JENIUS">Jenius</option>
                             </CustomSelect>
 
                             {/* Tipe Dropdown */}
@@ -793,9 +794,10 @@ export default function BankMutations({ mutations, filters }) {
                                     onChange={(e) => setData('bank_source', e.target.value)}
                                     className="w-full py-2.5 px-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm text-gray-900 dark:text-white"
                                 >
-                                    <option value="AUTO">Otomatis Deteksi (Rekomendasi - BCA & Mandiri)</option>
+                                    <option value="AUTO">Otomatis Deteksi (BCA & Mandiri)</option>
                                     <option value="BCA">BCA (Terdapat kolom mutasi gabungan)</option>
                                     <option value="MANDIRI">Mandiri (Terdapat kolom Debit dan Kredit terpisah)</option>
+                                    <option value="JENIUS">Jenius (Wajib dipilih untuk file Jenius)</option>
                                 </select>
                             </div>
 
@@ -850,7 +852,7 @@ export default function BankMutations({ mutations, filters }) {
                                     </p>
                                 )}
                                 <p className="text-[11px] text-gray-400 mt-1">
-                                    File mentah BCA/Mandiri dapat langsung diunggah tanpa membuang baris judul.
+                                    File mentah BCA/Mandiri/Jenius dapat langsung diunggah tanpa membuang baris judul. File Jenius wajib memilih format "Jenius".
                                 </p>
                             </div>
 
@@ -913,7 +915,7 @@ export default function BankMutations({ mutations, filters }) {
                                     <input
                                         type="text"
                                         required
-                                        placeholder="Contoh: BCA, MANDIRI, CASH"
+                                        placeholder="Contoh: BCA, MANDIRI, JENIUS, CASH"
                                         value={addForm.data.bank_source}
                                         onChange={e => addForm.setData('bank_source', e.target.value.toUpperCase())}
                                         className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl focus:ring-emerald-500 focus:border-emerald-500 text-sm px-3 py-2.5 transition-colors uppercase"
@@ -1043,7 +1045,7 @@ export default function BankMutations({ mutations, filters }) {
                                     <input
                                         type="text"
                                         required
-                                        placeholder="Contoh: BCA, MANDIRI, CASH"
+                                        placeholder="Contoh: BCA, MANDIRI, JENIUS, CASH"
                                         value={editForm.data.bank_source}
                                         onChange={e => editForm.setData('bank_source', e.target.value.toUpperCase())}
                                         className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl focus:ring-emerald-500 focus:border-emerald-500 text-sm px-3 py-2.5 transition-colors uppercase"

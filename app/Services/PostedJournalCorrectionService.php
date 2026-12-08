@@ -26,6 +26,7 @@ class PostedJournalCorrectionService
     private const SOURCE_ACCOUNT_CODES = [
         'BCA' => '1120',
         'MANDIRI' => '1121',
+        'JENIUS' => '1122',
         'CASH' => '1110',
         'KAS' => '1110',
     ];

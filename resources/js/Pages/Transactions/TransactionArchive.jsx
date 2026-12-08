@@ -175,6 +175,7 @@ export default function TransactionArchive({ mutations, filters = {} }) {
                                 <option value="">Semua Bank</option>
                                 <option value="BCA">BCA</option>
                                 <option value="MANDIRI">Mandiri</option>
+                                <option value="JENIUS">Jenius</option>
                                 <option value="BRI">BRI</option>
                                 <option value="BNI">BNI</option>
                                 <option value="CASH">Kas</option>

@@ -22,6 +22,7 @@ class BankMutationService
         $code = match (strtoupper($bankSource)) {
             'BCA' => '1120',
             'MANDIRI' => '1121',
+            'JENIUS' => '1122',
             'CASH', 'KAS' => '1110',
             default => null,
         };
