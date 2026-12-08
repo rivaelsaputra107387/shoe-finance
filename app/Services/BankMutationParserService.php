@@ -38,14 +38,40 @@ class BankMutationParserService
     ];
 
     /**
+     * Baris yang ditolak pada parse() terakhir. Jika tidak kosong, file tidak boleh diimpor.
+     */
+    protected array $errors = [];
+
+    /**
+     * Rupiah bulat dengan koma sebagai pemisah ribuan, mis. "11,735,000" atau "929780".
+     * Mutasi Jenius tidak pernah memakai desimal.
+     */
+    protected const JENIUS_AMOUNT_PATTERN = '/^\d{1,3}(,\d{3})+$|^\d+$/';
+
+    /**
+     * Angka berpemisah koma tanpa desimal (gaya Jenius). Parser umum membaca angka ini
+     * sebagai desimal ("11,735,000" menjadi 11,735), jadi file seperti ini ditolak
+     * kecuali format Jenius dipilih.
+     */
+    protected const COMMA_THOUSANDS_PATTERN = '/^\d{1,3}(,\d{3})+$/';
+
+    public function errors(): array
+    {
+        return $this->errors;
+    }
+
+    /**
      * Parse a CSV bank mutation file with auto-header detection and flexible format handling.
      *
      * @param string $filePath Absolute path to the uploaded CSV file
-     * @param string $forcedBankSource 'AUTO'|'BCA'|'MANDIRI'
+     * @param string $forcedBankSource 'AUTO'|'BCA'|'MANDIRI'|'JENIUS'
      * @return array List of parsed mutation records
      */
     public function parse(string $filePath, string $forcedBankSource = 'AUTO'): array
     {
+        $this->errors = [];
+        $forcedBankSource = strtoupper($forcedBankSource);
+
         if (!file_exists($filePath)) {
             return [];
         }
@@ -132,7 +158,17 @@ class BankMutationParserService
             }
 
             // Extract amounts and determine mutation type
-            $amountInfo = $this->parseAmountAndType($row, $colMap);
+            if ($forcedBankSource === 'JENIUS') {
+                $amountInfo = $this->parseJeniusAmount($row, $colMap, $i + 1, $dateRaw, $descRaw);
+            } else {
+                $rejection = $this->detectCommaThousandsAmount($row, $colMap);
+                if ($rejection !== null) {
+                    $this->errors[] = $this->rowLabel($i + 1, $dateRaw, $descRaw)
+                        . ": nominal {$rejection} tidak berdesimal (format Jenius). Pilih format bank \"Jenius\" jika ini file Jenius.";
+                    continue;
+                }
+                $amountInfo = $this->parseAmountAndType($row, $colMap);
+            }
             if (!$amountInfo || $amountInfo['amount'] <= 0) {
                 continue;
             }
@@ -152,6 +188,68 @@ class BankMutationParserService
         }
 
         return $parsedRecords;
+    }
+
+    /**
+     * Baca nominal Jenius: Kredit = uang masuk, Debit = uang keluar, rupiah bulat.
+     * Nominal yang tidak sesuai format (mis. "929.78" karena nol hilang saat
+     * copy-paste) dicatat sebagai error, bukan ditebak.
+     */
+    protected function parseJeniusAmount(array $row, array $colMap, int $rowNumber, string $dateRaw, string $descRaw): ?array
+    {
+        if (!isset($colMap['kredit']) && !isset($colMap['debit'])) {
+            $this->errors[] = $this->rowLabel($rowNumber, $dateRaw, $descRaw) . ': kolom Debit/Kredit tidak ditemukan.';
+
+            return null;
+        }
+
+        $values = [];
+        foreach (['kredit' => 'IN', 'debit' => 'OUT'] as $column => $type) {
+            $raw = isset($colMap[$column], $row[$colMap[$column]]) ? trim((string) $row[$colMap[$column]]) : '';
+            $raw = trim(preg_replace('/^(rp\.?|idr)\s*/i', '', $raw));
+            if ($raw === '' || $raw === '-' || $raw === '0') {
+                continue;
+            }
+            if (!preg_match(self::JENIUS_AMOUNT_PATTERN, $raw)) {
+                $this->errors[] = $this->rowLabel($rowNumber, $dateRaw, $descRaw)
+                    . ": nominal \"{$raw}\" tidak sesuai format Jenius (contoh benar: 929,780). Periksa angka nol yang hilang.";
+
+                return null;
+            }
+            $values[$type] = (float) str_replace(',', '', $raw);
+        }
+
+        if (count($values) > 1) {
+            $this->errors[] = $this->rowLabel($rowNumber, $dateRaw, $descRaw) . ': kolom Debit dan Kredit sama-sama terisi.';
+
+            return null;
+        }
+
+        foreach ($values as $type => $amount) {
+            return ['amount' => $amount, 'type' => $type, 'format' => 'SEPARATE'];
+        }
+
+        return null;
+    }
+
+    /**
+     * Nominal Debit/Kredit yang berbentuk "11,735,000" (tanpa desimal), atau null.
+     */
+    protected function detectCommaThousandsAmount(array $row, array $colMap): ?string
+    {
+        foreach (['kredit', 'debit'] as $column) {
+            $raw = isset($colMap[$column], $row[$colMap[$column]]) ? trim((string) $row[$colMap[$column]]) : '';
+            if (preg_match(self::COMMA_THOUSANDS_PATTERN, $raw)) {
+                return $raw;
+            }
+        }
+
+        return null;
+    }
+
+    protected function rowLabel(int $rowNumber, string $dateRaw, string $descRaw): string
+    {
+        return "Baris {$rowNumber} ({$dateRaw}, " . Str::limit($descRaw ?: '-', 40) . ')';
     }
 
     /**

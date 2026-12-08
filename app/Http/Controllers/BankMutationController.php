@@ -181,7 +181,7 @@ class BankMutationController extends Controller
     {
         $request->validate([
             'file'        => ['required', 'file', 'mimes:csv,txt', 'mimetypes:text/csv,text/plain'],
-            'bank_source' => ['nullable', 'string'],
+            'bank_source' => ['nullable', 'in:AUTO,BCA,MANDIRI,JENIUS'],
         ], [
             'file.mimes' => 'File harus berformat CSV. Jika Anda menggunakan Excel, silakan pilih "Save As" -> "CSV (Comma delimited)".'
         ]);
@@ -192,6 +192,15 @@ class BankMutationController extends Controller
 
         $parser = new BankMutationParserService();
         $records = $parser->parse($fullPath, $request->input('bank_source', 'AUTO'));
+
+        if ($parser->errors() !== []) {
+            Storage::disk('public')->delete($path);
+            $errors = $parser->errors();
+            $shown = array_slice($errors, 0, 5);
+            $more = count($errors) > 5 ? ' (dan ' . (count($errors) - 5) . ' baris lainnya)' : '';
+
+            return back()->with('error', 'Import dibatalkan, tidak ada data yang disimpan. ' . implode(' | ', $shown) . $more);
+        }
 
         if (empty($records)) {
             return back()->with('error', 'Tidak ada data mutasi yang berhasil dibaca dari file tersebut.');

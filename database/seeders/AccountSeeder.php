@@ -73,6 +73,7 @@ class AccountSeeder extends Seeder
             ['code' => '1111', 'name' => 'Kas Kecil', 'type' => 'Aset', 'normal_balance' => 'Debet', 'report_category' => 'Neraca', 'cash_flow_category' => 'Operasi', 'parent_code' => '1100'],
             ['code' => '1120', 'name' => 'Bank BCA', 'type' => 'Aset', 'normal_balance' => 'Debet', 'report_category' => 'Neraca', 'cash_flow_category' => 'Operasi', 'parent_code' => '1100'],
             ['code' => '1121', 'name' => 'Bank Mandiri', 'type' => 'Aset', 'normal_balance' => 'Debet', 'report_category' => 'Neraca', 'cash_flow_category' => 'Operasi', 'parent_code' => '1100'],
+            ['code' => '1122', 'name' => 'Bank Jenius', 'type' => 'Aset', 'normal_balance' => 'Debet', 'report_category' => 'Neraca', 'cash_flow_category' => 'Operasi', 'parent_code' => '1100'],
             ['code' => '1130', 'name' => 'Piutang Usaha', 'type' => 'Aset', 'normal_balance' => 'Debet', 'report_category' => 'Neraca', 'cash_flow_category' => 'Operasi', 'parent_code' => '1100'],
             ['code' => '1131', 'name' => 'Piutang Karyawan', 'type' => 'Aset', 'normal_balance' => 'Debet', 'report_category' => 'Neraca', 'cash_flow_category' => 'Operasi', 'parent_code' => '1100'],
             ['code' => '1140', 'name' => 'Persediaan Bahan Baku', 'type' => 'Aset', 'normal_balance' => 'Debet', 'report_category' => 'Neraca', 'cash_flow_category' => 'Operasi', 'parent_code' => '1100'],
