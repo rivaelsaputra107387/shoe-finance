@@ -9,6 +9,9 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Inertia;
 use Inertia\Response;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 class BankMutationController extends Controller
 {
@@ -138,6 +141,56 @@ class BankMutationController extends Controller
         Storage::disk('public')->delete($path);
 
         return back()->with('success', "Berhasil mengimpor {$count} data mutasi bank.");
+    }
+
+    /**
+     * Template Excel untuk mutasi Jenius. Semua kolom berformat Text supaya Excel tidak
+     * mengubah "5.000" menjadi 5 atau "2 NOV 2026" menjadi "02-Nov" saat mutasi ditempel.
+     */
+    public function jeniusTemplate()
+    {
+        $spreadsheet = new Spreadsheet();
+
+        $sheet = $spreadsheet->getActiveSheet();
+        $sheet->setTitle('Mutasi Jenius');
+        $sheet->fromArray(['Tanggal', 'Deskripsi', 'Debit', 'Kredit', 'Saldo'], null, 'A1');
+        $sheet->getStyle('A1:E1')->getFont()->setBold(true);
+        $sheet->getStyle('A1:E2000')->getNumberFormat()->setFormatCode(NumberFormat::FORMAT_TEXT);
+        foreach (['A' => 16, 'B' => 40, 'C' => 16, 'D' => 16, 'E' => 18] as $column => $width) {
+            $sheet->getColumnDimension($column)->setWidth($width);
+        }
+        $sheet->freezePane('A2');
+
+        $guide = $spreadsheet->createSheet();
+        $guide->setTitle('Petunjuk');
+        $guide->fromArray(array_map(fn ($line) => [$line], [
+            'Cara mengisi template mutasi Jenius',
+            '',
+            '1. Salin (copy) mutasi dari Jenius seperti biasa.',
+            '2. Di sheet "Mutasi Jenius", klik sel A2 (baris pertama di bawah judul kolom).',
+            '3. Tempel dengan Paste Special supaya format Text template tidak tertimpa:',
+            '   Mac: Edit > Paste and Match Formatting (Option+Shift+Command+V).',
+            '   Windows: klik kanan > Paste Options > Keep Text Only (Pertahankan Teks Saja).',
+            '4. Cek angka dan tanggal tetap sama seperti di Jenius: 5.000 tetap 5.000, 2 NOV 2026 tetap 2 NOV 2026.',
+            '   Tidak perlu menambah angka nol atau menghapus titik/koma.',
+            '5. Hapus baris lain yang bukan mutasi jika ada. Garis pemisah tanggal (-----) boleh dibiarkan.',
+            '6. Buka sheet "Mutasi Jenius", lalu File > Save As > format CSV UTF-8.',
+            '7. Di Finlog: Mutasi Bank > Import CSV > pilih format "Jenius" > unggah file CSV.',
+            '',
+            'Finlog menolak seluruh file (tidak ada yang tersimpan) jika ada angka yang rusak, tanggal tanpa tahun,',
+            'atau saldo yang tidak cocok dengan hitungan transaksi. Pesan error menyebut baris yang perlu diperiksa.',
+        ]), null, 'A1');
+        $guide->getStyle('A1')->getFont()->setBold(true);
+        $guide->getColumnDimension('A')->setWidth(110);
+
+        // Excel menyimpan sheet yang aktif saat Save As CSV.
+        $spreadsheet->setActiveSheetIndex(0);
+
+        return response()->streamDownload(function () use ($spreadsheet) {
+            (new Xlsx($spreadsheet))->save('php://output');
+        }, 'Template_Mutasi_Jenius.xlsx', [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        ]);
     }
 
     public function store(Request $request)
