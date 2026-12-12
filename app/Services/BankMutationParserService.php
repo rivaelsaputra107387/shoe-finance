@@ -43,17 +43,24 @@ class BankMutationParserService
     protected array $errors = [];
 
     /**
-     * Rupiah bulat dengan koma sebagai pemisah ribuan, mis. "11,735,000" atau "929780".
-     * Mutasi Jenius tidak pernah memakai desimal.
-     */
-    protected const JENIUS_AMOUNT_PATTERN = '/^\d{1,3}(,\d{3})+$|^\d+$/';
-
-    /**
-     * Angka berpemisah koma tanpa desimal (gaya Jenius). Parser umum membaca angka ini
-     * sebagai desimal ("11,735,000" menjadi 11,735), jadi file seperti ini ditolak
-     * kecuali format Jenius dipilih.
+     * Rupiah bulat berpemisah ribuan tanpa desimal: "11,735,000" atau "5.000" (format asli
+     * Jenius). Parser umum membaca angka ini sebagai desimal ("11,735,000" menjadi 11,735),
+     * jadi file seperti ini ditolak kecuali format Jenius dipilih.
      */
     protected const COMMA_THOUSANDS_PATTERN = '/^\d{1,3}(,\d{3})+$/';
+
+    protected const DOT_THOUSANDS_PATTERN = '/^\d{1,3}(\.\d{3})+$/';
+
+    /**
+     * Mutasi Jenius di bawah nilai ini hampir pasti angka yang nolnya hilang di Excel
+     * ("5.000" dibaca Excel sebagai 5), jadi ditolak, bukan ditebak.
+     */
+    protected const JENIUS_MIN_AMOUNT = 1000;
+
+    /**
+     * Toleransi pembulatan saat mencocokkan saldo berjalan Jenius.
+     */
+    protected const SALDO_TOLERANCE = 0.5;
 
     public function errors(): array
     {
@@ -134,6 +141,12 @@ class BankMutationParserService
         $colMap         = $headerInfo['map'];
         $parsedRecords  = [];
 
+        // Cek saldo berjalan (khusus Jenius): saldo terakhir yang tertulis dan
+        // perubahan bersih sejak baris itu.
+        $lastSaldo    = null;
+        $lastSaldoRow = null;
+        $netSinceSaldo = 0.0;
+
         // 5. Process data rows after header
         for ($i = $headerRowIndex + 1; $i < count($allRows); $i++) {
             $row = $allRows[$i];
@@ -159,7 +172,40 @@ class BankMutationParserService
 
             // Extract amounts and determine mutation type
             if ($forcedBankSource === 'JENIUS') {
+                // Excel mengubah "2 NOV 2026" menjadi "02-Nov" (tahun hilang) jika kolom
+                // Tanggal tidak berformat Text. Tanpa tahun, mutasi bisa masuk periode yang salah.
+                if (!preg_match('/(?<!\d)(19|20)\d{2}(?!\d)/', $dateRaw)) {
+                    $this->errors[] = $this->rowLabel($i + 1, $dateRaw, $descRaw)
+                        . ': tanggal tidak lengkap dengan tahun (contoh benar: 2 NOV 2026). Pastikan kolom Tanggal di Excel berformat Text.';
+                    $lastSaldo = null;
+                    continue;
+                }
+
                 $amountInfo = $this->parseJeniusAmount($row, $colMap, $i + 1, $dateRaw, $descRaw);
+                if (!$amountInfo) {
+                    $lastSaldo = null; // Rantai saldo tidak bisa dicek melewati baris yang ditolak.
+                    continue;
+                }
+
+                $netSinceSaldo += $amountInfo['type'] === 'IN' ? $amountInfo['amount'] : -$amountInfo['amount'];
+
+                $saldo = $this->parseJeniusSaldo($row, $colMap, $i + 1, $dateRaw, $descRaw);
+                if ($saldo === false) {
+                    $lastSaldo = null;
+                } elseif ($saldo !== null) {
+                    if ($lastSaldo !== null) {
+                        $expected = $lastSaldo + $netSinceSaldo;
+                        if (abs($expected - $saldo) > self::SALDO_TOLERANCE) {
+                            $this->errors[] = $this->rowLabel($i + 1, $dateRaw, $descRaw)
+                                . ': saldo tertulis ' . $this->rupiah($saldo) . ', tetapi hasil hitung dari baris '
+                                . $lastSaldoRow . ' adalah ' . $this->rupiah($expected)
+                                . ' (selisih ' . $this->rupiah(abs($expected - $saldo)) . '). Periksa nominal di antara kedua baris itu.';
+                        }
+                    }
+                    $lastSaldo     = $saldo;
+                    $lastSaldoRow  = $i + 1;
+                    $netSinceSaldo = 0.0;
+                }
             } else {
                 $rejection = $this->detectCommaThousandsAmount($row, $colMap);
                 if ($rejection !== null) {
@@ -192,8 +238,9 @@ class BankMutationParserService
 
     /**
      * Baca nominal Jenius: Kredit = uang masuk, Debit = uang keluar, rupiah bulat.
-     * Nominal yang tidak sesuai format (mis. "929.78" karena nol hilang saat
-     * copy-paste) dicatat sebagai error, bukan ditebak.
+     * Diterima "5.000" (format asli Jenius), "5,000" dan "5000". Nominal yang tidak
+     * sesuai format atau di bawah Rp 1.000 (mis. "929.78" atau "5" karena nol hilang
+     * di Excel) dicatat sebagai error, bukan ditebak.
      */
     protected function parseJeniusAmount(array $row, array $colMap, int $rowNumber, string $dateRaw, string $descRaw): ?array
     {
@@ -205,18 +252,24 @@ class BankMutationParserService
 
         $values = [];
         foreach (['kredit' => 'IN', 'debit' => 'OUT'] as $column => $type) {
-            $raw = isset($colMap[$column], $row[$colMap[$column]]) ? trim((string) $row[$colMap[$column]]) : '';
-            $raw = trim(preg_replace('/^(rp\.?|idr)\s*/i', '', $raw));
+            $raw = $this->jeniusCell($row, $colMap, $column);
             if ($raw === '' || $raw === '-' || $raw === '0') {
                 continue;
             }
-            if (!preg_match(self::JENIUS_AMOUNT_PATTERN, $raw)) {
+            $amount = $this->jeniusNumber($raw);
+            if ($amount === null) {
                 $this->errors[] = $this->rowLabel($rowNumber, $dateRaw, $descRaw)
-                    . ": nominal \"{$raw}\" tidak sesuai format Jenius (contoh benar: 929,780). Periksa angka nol yang hilang.";
+                    . ": nominal \"{$raw}\" tidak sesuai format Jenius (contoh benar: 929.780). Kemungkinan angka nol hilang di Excel.";
 
                 return null;
             }
-            $values[$type] = (float) str_replace(',', '', $raw);
+            if ($amount < self::JENIUS_MIN_AMOUNT) {
+                $this->errors[] = $this->rowLabel($rowNumber, $dateRaw, $descRaw)
+                    . ": nominal \"{$raw}\" di bawah Rp 1.000. Kemungkinan angka nol hilang di Excel (mis. 5.000 menjadi 5).";
+
+                return null;
+            }
+            $values[$type] = $amount;
         }
 
         if (count($values) > 1) {
@@ -233,13 +286,64 @@ class BankMutationParserService
     }
 
     /**
-     * Nominal Debit/Kredit yang berbentuk "11,735,000" (tanpa desimal), atau null.
+     * Saldo Jenius pada baris ini: angka, null jika kosong, atau false jika formatnya rusak.
+     */
+    protected function parseJeniusSaldo(array $row, array $colMap, int $rowNumber, string $dateRaw, string $descRaw): float|false|null
+    {
+        $raw = $this->jeniusCell($row, $colMap, 'saldo');
+        if ($raw === '' || $raw === '-') {
+            return null;
+        }
+
+        $saldo = $this->jeniusNumber($raw);
+        if ($saldo === null) {
+            $this->errors[] = $this->rowLabel($rowNumber, $dateRaw, $descRaw)
+                . ": saldo \"{$raw}\" tidak sesuai format Jenius (contoh benar: 21.165.420). Kemungkinan angka nol hilang di Excel.";
+
+            return false;
+        }
+
+        return $saldo;
+    }
+
+    protected function jeniusCell(array $row, array $colMap, string $column): string
+    {
+        $raw = isset($colMap[$column], $row[$colMap[$column]]) ? trim((string) $row[$colMap[$column]]) : '';
+
+        return trim(preg_replace('/^(rp\.?|idr)\s*/i', '', $raw));
+    }
+
+    /**
+     * Rupiah bulat dari "5.000", "5,000" atau "5000"; null untuk bentuk lain (mis. "929.78").
+     */
+    protected function jeniusNumber(string $raw): ?float
+    {
+        if (preg_match(self::DOT_THOUSANDS_PATTERN, $raw)) {
+            return (float) str_replace('.', '', $raw);
+        }
+        if (preg_match(self::COMMA_THOUSANDS_PATTERN, $raw)) {
+            return (float) str_replace(',', '', $raw);
+        }
+        if (preg_match('/^\d+$/', $raw)) {
+            return (float) $raw;
+        }
+
+        return null;
+    }
+
+    protected function rupiah(float $value): string
+    {
+        return 'Rp ' . number_format($value, 0, ',', '.');
+    }
+
+    /**
+     * Nominal Debit/Kredit berpemisah ribuan tanpa desimal ("11,735,000" atau "5.000"), atau null.
      */
     protected function detectCommaThousandsAmount(array $row, array $colMap): ?string
     {
         foreach (['kredit', 'debit'] as $column) {
             $raw = isset($colMap[$column], $row[$colMap[$column]]) ? trim((string) $row[$colMap[$column]]) : '';
-            if (preg_match(self::COMMA_THOUSANDS_PATTERN, $raw)) {
+            if (preg_match(self::COMMA_THOUSANDS_PATTERN, $raw) || preg_match(self::DOT_THOUSANDS_PATTERN, $raw)) {
                 return $raw;
             }
         }
@@ -286,6 +390,7 @@ class BankMutationParserService
             $jumlahCol = null;
             $kreditCol = null;
             $debitCol  = null;
+            $saldoCol  = null;
 
             foreach ($normalizedRow as $colIdx => $val) {
                 if (in_array($val, ['tgl', 'tanggal', 'date', 'trans date', 'posting date'])) {
@@ -298,6 +403,8 @@ class BankMutationParserService
                     $kreditCol = $colIdx;
                 } elseif (in_array($val, ['debit', 'db'])) {
                     $debitCol = $colIdx;
+                } elseif (in_array($val, ['saldo', 'balance'])) {
+                    $saldoCol = $colIdx;
                 }
             }
 
@@ -311,6 +418,7 @@ class BankMutationParserService
                         'jumlah' => $jumlahCol,
                         'kredit' => $kreditCol,
                         'debit'  => $debitCol,
+                        'saldo'  => $saldoCol,
                     ],
                 ];
             }

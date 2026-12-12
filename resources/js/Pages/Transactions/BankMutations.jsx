@@ -4,7 +4,7 @@ import AppLayout from '@/Layouts/AppLayout';
 import ConfirmationModal from '@/Components/ConfirmationModal';
 import Pagination from '@/Components/Pagination';
 import CustomSelect from '@/Components/CustomSelect';
-import { Upload, Sparkles, Search, ArrowUpRight, ArrowDownLeft, X, Trash2, Filter, RotateCcw, Calendar, ChevronDown, Plus, Pencil, FileText } from 'lucide-react';
+import { Upload, Sparkles, Search, ArrowUpRight, ArrowDownLeft, X, Trash2, Filter, RotateCcw, Calendar, ChevronDown, Plus, Pencil, FileText, Download } from 'lucide-react';
 
 function MobileBankMutationCard({ item, isSelected, toggleSelectOne, formatRupiah, formatDate, handleEditOpen, promptGenerateDraft }) {
     const [isOpen, setIsOpen] = React.useState(false);
@@ -799,6 +799,20 @@ export default function BankMutations({ mutations, filters }) {
                                     <option value="MANDIRI">Mandiri (Terdapat kolom Debit dan Kredit terpisah)</option>
                                     <option value="JENIUS">Jenius (Wajib dipilih untuk file Jenius)</option>
                                 </select>
+                                {data.bank_source === 'JENIUS' && (
+                                    <div className="mt-2 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-800 dark:text-emerald-300 space-y-1.5">
+                                        <p>
+                                            Tempel mutasi Jenius ke template ini supaya Excel tidak mengubah angka (5.000 menjadi 5) atau tanggal. Angka tidak perlu ditambah nol atau dihapus titik/komanya.
+                                        </p>
+                                        <a
+                                            href="/app/bank-mutations/template/jenius"
+                                            className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                                        >
+                                            <Download className="w-3.5 h-3.5" />
+                                            Unduh Template Excel Jenius
+                                        </a>
+                                    </div>
+                                )}
                             </div>
 
                             <div>

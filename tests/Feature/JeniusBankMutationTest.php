@@ -13,6 +13,7 @@ use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use PhpOffice\PhpSpreadsheet\IOFactory;
 use Tests\TestCase;
 
 class JeniusBankMutationTest extends TestCase
@@ -56,24 +57,63 @@ CSV;
         $this->assertSame(['JENIUS'], array_values(array_unique(array_column($records, 'bank_source'))));
     }
 
-    public function test_jenius_amount_with_lost_zero_is_rejected(): void
+    public function test_original_jenius_dot_format_is_read_the_same(): void
+    {
+        $dotted = strtr(self::JENIUS_CSV, [
+            '1,250,000' => '1.250.000', '500,000' => '500.000', '3,400,000' => '3.400.000',
+            '43,845' => '43.845', '2,106,155' => '2.106.155',
+        ]);
+
+        $parser = new BankMutationParserService;
+        $records = $parser->parse($this->csv($dotted), 'JENIUS');
+
+        $this->assertSame([], $parser->errors());
+        $this->assertSame([1250000.0, 500000.0, 1250000.0, 43845.0], array_column($records, 'amount'));
+    }
+
+    public function test_amounts_broken_by_excel_are_rejected(): void
+    {
+        // "929.780" disimpan Excel sebagai 929.78, dan "5.000" sebagai 5.
+        foreach (['"43.85"' => 'tidak sesuai format', '"44"' => 'di bawah Rp 1.000'] as $broken => $reason) {
+            $parser = new BankMutationParserService;
+            $parser->parse($this->csv(str_replace('"43,845"', $broken, self::JENIUS_CSV)), 'JENIUS');
+
+            $this->assertCount(1, $parser->errors(), $broken);
+            $this->assertStringContainsString('Baris 6', $parser->errors()[0]);
+            $this->assertStringContainsString($reason, $parser->errors()[0]);
+        }
+    }
+
+    public function test_saldo_that_does_not_match_the_transactions_is_rejected(): void
     {
         $parser = new BankMutationParserService;
-        $parser->parse($this->csv(str_replace('"43,845"', '"43.845"', self::JENIUS_CSV)), 'JENIUS');
+        $parser->parse($this->csv(str_replace('"43,845"', '"43,854"', self::JENIUS_CSV)), 'JENIUS');
 
         $this->assertCount(1, $parser->errors());
         $this->assertStringContainsString('Baris 6', $parser->errors()[0]);
-        $this->assertStringContainsString('"43.845"', $parser->errors()[0]);
+        $this->assertStringContainsString('dari baris 3', $parser->errors()[0]);
+        $this->assertStringContainsString('selisih Rp 9', $parser->errors()[0]);
+    }
+
+    public function test_date_without_year_is_rejected(): void
+    {
+        $parser = new BankMutationParserService;
+        $parser->parse($this->csv(str_replace('"3 OKT 2026"', '"03-Oct"', self::JENIUS_CSV)), 'JENIUS');
+
+        $this->assertCount(1, $parser->errors());
+        $this->assertStringContainsString('tidak lengkap dengan tahun', $parser->errors()[0]);
     }
 
     public function test_jenius_style_file_is_rejected_unless_jenius_is_chosen(): void
     {
         foreach (['AUTO', 'MANDIRI'] as $source) {
-            $parser = new BankMutationParserService;
-            $parser->parse($this->csv(self::JENIUS_CSV), $source);
+            foreach ([self::JENIUS_CSV, str_replace('1,250,000', '1.250.000', self::JENIUS_CSV)] as $file) {
+                $parser = new BankMutationParserService;
+                $parser->parse($this->csv($file), $source);
 
-            $this->assertNotEmpty($parser->errors(), $source);
-            $this->assertStringContainsString('Jenius', $parser->errors()[0]);
+                $this->assertNotEmpty($parser->errors(), $source);
+                $this->assertStringContainsString('Jenius', $parser->errors()[0]);
+            }
         }
     }
 
@@ -132,11 +172,31 @@ CSV;
         $this->actingAs($finance)
             ->post(route('bank-mutations.import'), [
                 'bank_source' => 'JENIUS',
-                'file' => UploadedFile::fake()->createWithContent('jenius.csv', str_replace('"43,845"', '"43.845"', self::JENIUS_CSV)),
+                'file' => UploadedFile::fake()->createWithContent('jenius.csv', str_replace('"43,845"', '"43.85"', self::JENIUS_CSV)),
             ])
             ->assertSessionHas('error', fn ($message) => str_contains($message, 'Import dibatalkan'));
 
         $this->assertSame(0, BankMutation::count());
+    }
+
+    public function test_jenius_template_has_text_columns(): void
+    {
+        $this->withoutVite();
+        $this->seed([RolePermissionSeeder::class, FiscalPeriodSeeder::class, AccountSeeder::class]);
+        $finance = User::factory()->create()->assignRole('finance');
+
+        $response = $this->actingAs($finance)->get(route('bank-mutations.template.jenius'));
+        $response->assertOk();
+
+        $path = tempnam(sys_get_temp_dir(), 'tpl').'.xlsx';
+        file_put_contents($path, $response->streamedContent());
+        $sheet = IOFactory::load($path)->getSheet(0);
+
+        $this->assertSame('Mutasi Jenius', $sheet->getTitle());
+        $this->assertSame(['Tanggal', 'Deskripsi', 'Debit', 'Kredit', 'Saldo'], $sheet->rangeToArray('A1:E1')[0]);
+        foreach (['A2', 'C2', 'D500', 'E2000'] as $cell) {
+            $this->assertSame('@', $sheet->getStyle($cell)->getNumberFormat()->getFormatCode(), $cell);
+        }
     }
 
     public function test_migration_adds_bank_jenius_to_an_existing_chart_of_accounts(): void

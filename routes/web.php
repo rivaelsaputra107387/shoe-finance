@@ -67,6 +67,7 @@ Route::middleware(['auth'])->prefix('app')->group(function () {
     Route::post('/bank-mutations', [BankMutationController::class, 'store'])->name('bank-mutations.store');
     Route::put('/bank-mutations/{bankMutation}', [BankMutationController::class, 'update'])->name('bank-mutations.update');
     Route::post('/bank-mutations/import', [BankMutationController::class, 'import'])->name('bank-mutations.import');
+    Route::get('/bank-mutations/template/jenius', [BankMutationController::class, 'jeniusTemplate'])->name('bank-mutations.template.jenius');
     Route::post('/bank-mutations/{bankMutation}/generate-draft', [BankMutationController::class, 'generateDraft'])->name('bank-mutations.generate-draft');
     Route::post('/bank-mutations/{bankMutation}/match-api', [BankMutationController::class, 'matchApi'])->name('bank-mutations.match-api');
     Route::post('/bank-mutations/bulk-generate-draft', [BankMutationController::class, 'bulkGenerateDraft'])->name('bank-mutations.bulk-generate-draft');
