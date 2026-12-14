@@ -72,17 +72,38 @@ CSV;
         $this->assertSame([1250000.0, 500000.0, 1250000.0, 43845.0], array_column($records, 'amount'));
     }
 
-    public function test_amounts_broken_by_excel_are_rejected(): void
+    public function test_amounts_with_zeros_lost_in_excel_are_multiplied_by_1000(): void
     {
-        // "929.780" disimpan Excel sebagai 929.78, dan "5.000" sebagai 5.
-        foreach (['"43.85"' => 'tidak sesuai format', '"44"' => 'di bawah Rp 1.000'] as $broken => $reason) {
-            $parser = new BankMutationParserService;
-            $parser->parse($this->csv(str_replace('"43,845"', $broken, self::JENIUS_CSV)), 'JENIUS');
+        // Excel menyimpan "43.850" sebagai 43.85 dan "5.000" sebagai 5.
+        $csv = str_replace(['"43,845"', '"2,106,155"', '"500,000"'], ['"43.85"', '"2,106,150"', '"500"'], self::JENIUS_CSV);
 
-            $this->assertCount(1, $parser->errors(), $broken);
-            $this->assertStringContainsString('Baris 6', $parser->errors()[0]);
-            $this->assertStringContainsString($reason, $parser->errors()[0]);
-        }
+        $parser = new BankMutationParserService;
+        $records = $parser->parse($this->csv($csv), 'JENIUS');
+
+        $this->assertSame([], $parser->errors());
+        $this->assertSame([1250000.0, 500000.0, 1250000.0, 43850.0], array_column($records, 'amount'));
+        $this->assertCount(2, $parser->notices());
+        $this->assertStringContainsString('500 dibaca Rp 500.000', $parser->notices()[0]);
+        $this->assertStringContainsString('43.85 dibaca Rp 43.850', $parser->notices()[1]);
+    }
+
+    public function test_large_amount_with_trailing_zeros_lost_is_restored(): void
+    {
+        $parser = new BankMutationParserService;
+        $records = $parser->parse($this->csv(str_replace(['"1,250,000","",""', '"3,400,000"', '"2,106,155"'], ['"1.250.0","",""', '"3,400,000"', '"2,106,155"'], self::JENIUS_CSV)), 'JENIUS');
+
+        $this->assertSame([], $parser->errors());
+        $this->assertSame(1250000.0, $records[2]['amount']);
+        $this->assertStringContainsString('1.250.0 dibaca Rp 1.250.000', $parser->notices()[0]);
+    }
+
+    public function test_wrongly_multiplied_amount_is_caught_by_the_saldo_check(): void
+    {
+        $parser = new BankMutationParserService;
+        $parser->parse($this->csv(str_replace('"43,845"', '"44"', self::JENIUS_CSV)), 'JENIUS');
+
+        $this->assertCount(1, $parser->errors());
+        $this->assertStringContainsString('Baris 6', $parser->errors()[0]);
     }
 
     public function test_saldo_that_does_not_match_the_transactions_is_rejected(): void
@@ -96,13 +117,13 @@ CSV;
         $this->assertStringContainsString('selisih Rp 9', $parser->errors()[0]);
     }
 
-    public function test_date_without_year_is_rejected(): void
+    public function test_date_without_year_uses_the_current_year(): void
     {
         $parser = new BankMutationParserService;
-        $parser->parse($this->csv(str_replace('"3 OKT 2026"', '"03-Oct"', self::JENIUS_CSV)), 'JENIUS');
+        $records = $parser->parse($this->csv(str_replace('"3 OKT 2026"', '"03-Oct"', self::JENIUS_CSV)), 'JENIUS');
 
-        $this->assertCount(1, $parser->errors());
-        $this->assertStringContainsString('tidak lengkap dengan tahun', $parser->errors()[0]);
+        $this->assertSame([], $parser->errors());
+        $this->assertSame(now()->year.'-10-03', $records[3]['date']);
     }
 
     public function test_jenius_style_file_is_rejected_unless_jenius_is_chosen(): void
@@ -150,7 +171,7 @@ CSV;
                 'bank_source' => 'JENIUS',
                 'file' => UploadedFile::fake()->createWithContent('jenius.csv', self::JENIUS_CSV),
             ])
-            ->assertSessionHas('success');
+            ->assertSessionHas('success', fn ($message) => ! str_contains($message, 'dikali 1.000'));
 
         $this->assertSame(4, BankMutation::where('bank_source', 'JENIUS')->count());
         $this->assertEqualsWithDelta(3043845, (float) BankMutation::sum('amount'), 0.001);
