@@ -226,7 +226,14 @@ class BankMutationController extends Controller
 
         Storage::disk('public')->delete($path);
 
-        return back()->with('success', "Berhasil mengimpor {$count} data mutasi bank.");
+        $message = "Berhasil mengimpor {$count} data mutasi bank.";
+        if ($notices = $parser->notices()) {
+            $message .= ' Nominal yang nolnya hilang di Excel sudah dikali 1.000, mohon cocokkan dengan Jenius: '
+                . implode(' | ', array_slice($notices, 0, 10))
+                . (count($notices) > 10 ? ' (dan ' . (count($notices) - 10) . ' baris lainnya)' : '');
+        }
+
+        return back()->with('success', $message);
     }
 
     /**

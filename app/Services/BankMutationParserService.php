@@ -42,6 +42,9 @@ class BankMutationParserService
      */
     protected array $errors = [];
 
+    /** Baris Jenius yang nominalnya diperbaiki otomatis, untuk dicek ulang Finance. */
+    protected array $notices = [];
+
     /**
      * Rupiah bulat berpemisah ribuan tanpa desimal: "11,735,000" atau "5.000" (format asli
      * Jenius). Parser umum membaca angka ini sebagai desimal ("11,735,000" menjadi 11,735),
@@ -53,7 +56,7 @@ class BankMutationParserService
 
     /**
      * Mutasi Jenius di bawah nilai ini hampir pasti angka yang nolnya hilang di Excel
-     * ("5.000" dibaca Excel sebagai 5), jadi ditolak, bukan ditebak.
+     * ("5.000" dibaca Excel sebagai 5), jadi dikali 1.000.
      */
     protected const JENIUS_MIN_AMOUNT = 1000;
 
@@ -67,6 +70,11 @@ class BankMutationParserService
         return $this->errors;
     }
 
+    public function notices(): array
+    {
+        return $this->notices;
+    }
+
     /**
      * Parse a CSV bank mutation file with auto-header detection and flexible format handling.
      *
@@ -77,6 +85,7 @@ class BankMutationParserService
     public function parse(string $filePath, string $forcedBankSource = 'AUTO'): array
     {
         $this->errors = [];
+        $this->notices = [];
         $forcedBankSource = strtoupper($forcedBankSource);
 
         if (!file_exists($filePath)) {
@@ -172,15 +181,7 @@ class BankMutationParserService
 
             // Extract amounts and determine mutation type
             if ($forcedBankSource === 'JENIUS') {
-                // Excel mengubah "2 NOV 2026" menjadi "02-Nov" (tahun hilang) jika kolom
-                // Tanggal tidak berformat Text. Tanpa tahun, mutasi bisa masuk periode yang salah.
-                if (!preg_match('/(?<!\d)(19|20)\d{2}(?!\d)/', $dateRaw)) {
-                    $this->errors[] = $this->rowLabel($i + 1, $dateRaw, $descRaw)
-                        . ': tanggal tidak lengkap dengan tahun (contoh benar: 2 NOV 2026). Pastikan kolom Tanggal di Excel berformat Text.';
-                    $lastSaldo = null;
-                    continue;
-                }
-
+                // "02-Nov" (tahun hilang karena Excel) dibaca dengan tahun berjalan oleh parseDate().
                 $amountInfo = $this->parseJeniusAmount($row, $colMap, $i + 1, $dateRaw, $descRaw);
                 if (!$amountInfo) {
                     $lastSaldo = null; // Rantai saldo tidak bisa dicek melewati baris yang ditolak.
@@ -269,6 +270,9 @@ class BankMutationParserService
 
                 return null;
             }
+            if ($this->excelLostZeros($raw)) {
+                $this->notices[] = $this->rowLabel($rowNumber, $dateRaw, $descRaw) . ": {$raw} dibaca " . $this->rupiah($amount);
+            }
             $values[$type] = $amount;
         }
 
@@ -318,6 +322,9 @@ class BankMutationParserService
      */
     protected function jeniusNumber(string $raw): ?float
     {
+        if ($this->excelLostZeros($raw)) {
+            return $this->restoreLostZeros($raw);
+        }
         if (preg_match(self::DOT_THOUSANDS_PATTERN, $raw)) {
             return (float) str_replace('.', '', $raw);
         }
@@ -329,6 +336,30 @@ class BankMutationParserService
         }
 
         return null;
+    }
+
+    /**
+     * Nominal Jenius yang nol belakangnya hilang di Excel: "5.000" menjadi 5, "929.780" menjadi
+     * 929.78, "11.735.300" menjadi 11.735.3. Mutasi Jenius di bawah Rp 1.000 tidak ada.
+     */
+    protected function excelLostZeros(string $raw): bool
+    {
+        return (bool) preg_match('/^\d+(\.\d{3})*\.\d{1,2}$/', $raw)
+            || (ctype_digit($raw) && (float) $raw < self::JENIUS_MIN_AMOUNT);
+    }
+
+    /**
+     * Kembalikan nol yang hilang: kelompok terakhir dilengkapi jadi 3 digit, angka bulat dikali 1.000.
+     */
+    protected function restoreLostZeros(string $raw): float
+    {
+        if (! str_contains($raw, '.')) {
+            return (float) $raw * 1000;
+        }
+
+        $last = strrpos($raw, '.');
+
+        return (float) (str_replace('.', '', substr($raw, 0, $last)) . str_pad(substr($raw, $last + 1), 3, '0'));
     }
 
     protected function rupiah(float $value): string
