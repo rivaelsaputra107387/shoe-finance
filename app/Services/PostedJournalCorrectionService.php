@@ -30,6 +30,9 @@ class PostedJournalCorrectionService
         'KAS' => '1110',
     ];
 
+    // Mutasi yang salah dipilih banknya saat import boleh dipindah ke bank lain dengan nominal yang sama.
+    private const SWITCHABLE_BANK_SOURCES = ['BCA', 'MANDIRI', 'JENIUS'];
+
     public function isEnabled(): bool
     {
         return (bool) config('journal.allow_posted_correction');
@@ -93,6 +96,7 @@ class PostedJournalCorrectionService
                 }
 
                 return [
+                    'mutation_id' => $mutation->id,
                     'account_id' => $account->id,
                     'code' => $account->code,
                     'name' => $account->name,
@@ -115,7 +119,7 @@ class PostedJournalCorrectionService
 
             $newLines = $this->normalizedLines($lines);
             $this->assertBalanced($newLines);
-            $this->assertSourceLinesKept($locked, $newLines);
+            $sourceChanges = $this->assertSourceLinesKept($locked, $newLines);
 
             $before = $this->snapshotExisting($locked);
             $after = $this->snapshotNew($newLines);
@@ -128,6 +132,10 @@ class PostedJournalCorrectionService
 
             foreach ($newLines as $line) {
                 JournalEntryLine::create($line + ['journal_entry_id' => $locked->id]);
+            }
+
+            foreach ($sourceChanges as $change) {
+                BankMutation::whereKey($change['mutation_id'])->update(['bank_source' => $change['to']]);
             }
 
             $locked->touch();
@@ -146,6 +154,7 @@ class PostedJournalCorrectionService
                     'reason' => $reason,
                     'ip_address' => $ipAddress,
                     'lines' => $after,
+                    'bank_source_changes' => $sourceChanges,
                 ],
             ]);
         });
@@ -221,23 +230,52 @@ class PostedJournalCorrectionService
         }
     }
 
-    private function assertSourceLinesKept(JournalEntry $journal, array $lines): void
+    /**
+     * @return array<int, array{mutation_id: int, from: string, to: string}> mutasi yang banknya dipindah
+     */
+    private function assertSourceLinesKept(JournalEntry $journal, array $lines): array
     {
-        foreach ($this->requiredSourceLines($journal) as $required) {
-            $matching = array_filter($lines, fn (array $line) => $line['account_id'] === $required['account_id']);
-            $debit = array_sum(array_column($matching, 'debit'));
-            $credit = array_sum(array_column($matching, 'credit'));
-            $net = round($required['side'] === 'debit' ? $debit - $credit : $credit - $debit, 2);
+        $required = $this->requiredSourceLines($journal);
+        $requiredIds = array_column($required, 'account_id');
+        $changes = [];
 
-            if (abs($net - $required['amount']) >= 0.01) {
-                $side = $required['side'] === 'debit' ? 'debit' : 'kredit';
-                $amount = number_format($required['amount'], 2, ',', '.');
-
-                throw ValidationException::withMessages([
-                    'lines' => "Jurnal ini berasal dari mutasi {$required['bank_source']}, jadi {$required['code']} {$required['name']} harus tetap di sisi {$side} sebesar Rp {$amount}.",
-                ]);
+        foreach ($required as $source) {
+            if ($this->holdsSourceAmount($lines, $source['account_id'], $source['side'], $source['amount'])) {
+                continue;
             }
+
+            if (in_array(strtoupper($source['bank_source']), self::SWITCHABLE_BANK_SOURCES, true)) {
+                foreach (self::SWITCHABLE_BANK_SOURCES as $bank) {
+                    $account = Account::where('code', self::SOURCE_ACCOUNT_CODES[$bank])->first();
+
+                    if ($account && ! in_array($account->id, $requiredIds, true)
+                        && $this->holdsSourceAmount($lines, $account->id, $source['side'], $source['amount'])) {
+                        $changes[] = ['mutation_id' => $source['mutation_id'], 'from' => $source['bank_source'], 'to' => $bank];
+
+                        continue 2;
+                    }
+                }
+            }
+
+            $side = $source['side'] === 'debit' ? 'debit' : 'kredit';
+            $amount = number_format($source['amount'], 2, ',', '.');
+
+            throw ValidationException::withMessages([
+                'lines' => "Jurnal ini berasal dari mutasi {$source['bank_source']}, jadi {$source['code']} {$source['name']} (atau akun bank lain: BCA, Mandiri, Jenius) harus tetap di sisi {$side} sebesar Rp {$amount}.",
+            ]);
         }
+
+        return $changes;
+    }
+
+    private function holdsSourceAmount(array $lines, int $accountId, string $side, float $amount): bool
+    {
+        $matching = array_filter($lines, fn (array $line) => $line['account_id'] === $accountId);
+        $debit = array_sum(array_column($matching, 'debit'));
+        $credit = array_sum(array_column($matching, 'credit'));
+        $net = round($side === 'debit' ? $debit - $credit : $credit - $debit, 2);
+
+        return abs($net - $amount) < 0.01;
     }
 
     private function snapshotExisting(JournalEntry $journal): array

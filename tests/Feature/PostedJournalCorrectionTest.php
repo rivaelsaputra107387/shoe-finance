@@ -276,6 +276,31 @@ class PostedJournalCorrectionTest extends TestCase
         $this->assertSame(['1120:122800:0', '6110:0:122800'], $this->codes($journal));
     }
 
+    public function test_bank_imported_with_wrong_source_can_move_to_jenius(): void
+    {
+        $journal = $this->bankOutJournal();
+
+        $this->submit($journal, [$this->line('1110', 4500000, 0), $this->line('1122', 0, 4500000)], 'Mutasi Jenius salah import sebagai BCA')
+            ->assertSessionHasNoErrors();
+
+        $this->assertSame(['1110:4500000:0', '1122:0:4500000'], $this->codes($journal));
+        $this->assertSame('JENIUS', BankMutation::where('journal_entry_id', $journal->id)->value('bank_source'));
+
+        $audit = AuditTrail::where('action', PostedJournalCorrectionService::AUDIT_ACTION)->latest('id')->first();
+        $this->assertSame('BCA', $audit->new_data['bank_source_changes'][0]['from']);
+        $this->assertSame('JENIUS', $audit->new_data['bank_source_changes'][0]['to']);
+    }
+
+    public function test_bank_cannot_move_to_a_non_bank_account(): void
+    {
+        $journal = $this->bankOutJournal();
+
+        $this->submit($journal, [$this->line('1110', 4500000, 0), $this->line('1180', 0, 4500000)])
+            ->assertSessionHasErrors('lines');
+
+        $this->assertSame('BCA', BankMutation::where('journal_entry_id', $journal->id)->value('bank_source'));
+    }
+
     public function test_cents_are_preserved(): void
     {
         $journal = $this->bankOutJournal(1250.75);

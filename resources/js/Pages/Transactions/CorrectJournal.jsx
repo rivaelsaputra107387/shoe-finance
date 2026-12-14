@@ -74,6 +74,9 @@ export default function CorrectJournal({ entry, accounts = [], requiredSourceLin
                         <p key={`${source.account_id}-${source.side}`} className="mt-3 text-xs text-gray-600 dark:text-gray-300">
                             Sumber mutasi {source.bank_source}: <strong>{source.code} {source.name}</strong> harus tetap di sisi{' '}
                             <strong>{source.side === 'debit' ? 'debit' : 'kredit'} {formatRupiah(source.amount)}</strong>.
+                            {['BCA', 'MANDIRI', 'JENIUS'].includes(String(source.bank_source).toUpperCase()) && (
+                                <> Jika banknya salah pilih saat import, ganti akunnya ke 1120 BCA, 1121 Mandiri, atau 1122 Jenius dengan nominal dan sisi yang sama. Sumber mutasi ikut diperbarui.</>
+                            )}
                         </p>
                     ))}
                 </div>
